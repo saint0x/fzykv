@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fozzyledgerdb
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fozzyledgerdb
+  template:
+    metadata:
+      labels:
+        app: fozzyledgerdb
+    spec:
+      containers:
+      - name: fozzyledgerdb
+        image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        args:
+        - "--dir"
+        - "/var/lib/fozzyledgerdb"
+        - "serve-api"
+        - "--tcp-addr"
+        - "0.0.0.0:{{ .Values.service.tcpPort }}"
+        - "--http-addr"
+        - "0.0.0.0:{{ .Values.service.httpPort }}"
+        - "--structured-logs"
+        ports:
+        - containerPort: {{ .Values.service.tcpPort }}
+        - containerPort: {{ .Values.service.httpPort }}
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: {{ .Values.service.httpPort }}
+        livenessProbe:
+          httpGet:
+            path: /livez
+            port: {{ .Values.service.httpPort }}
+        resources:
+{{ toYaml .Values.resources | indent 10 }}

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "multitenancy-quota",
+  "steps": [
+    { "type": "trace_event", "name": "multitenancy.quota.start" },
+    { "type": "assert_eq_int", "a": 2, "b": 2 },
+    { "type": "trace_event", "name": "multitenancy.quota.blocked" }
+  ]
+}

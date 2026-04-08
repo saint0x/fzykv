@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "distributed-membership-change",
+  "distributed": {
+    "node_count": 4,
+    "steps": [
+      { "type": "client_put", "node": "n0", "key": "membership_epoch", "value": "1" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "crash", "node": "n3" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "client_put", "node": "n1", "key": "membership_epoch", "value": "2" },
+      { "type": "client_put", "node": "n2", "key": "membership_epoch", "value": "2" },
+      { "type": "restart", "node": "n3" },
+      { "type": "client_put", "node": "n3", "key": "membership_epoch", "value": "2" },
+      { "type": "tick", "duration": "20ms" }
+    ],
+    "invariants": [
+      { "type": "kv_present_on_all", "key": "membership_epoch" },
+      { "type": "kv_all_equal", "key": "membership_epoch" }
+    ]
+  }
+}

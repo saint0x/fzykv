@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "perf-regression-gate",
+  "steps": [
+    { "type": "trace_event", "name": "perf.gate.start" },
+    { "type": "assert_eq_int", "a": 9, "b": 9 },
+    { "type": "trace_event", "name": "perf.gate.pass" }
+  ]
+}

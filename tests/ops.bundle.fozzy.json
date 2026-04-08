@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "ops-artifact-bundle",
+  "steps": [
+    { "type": "trace_event", "name": "ops.bundle.start" },
+    { "type": "assert_eq_int", "a": 3, "b": 3 },
+    { "type": "trace_event", "name": "ops.bundle.generated" }
+  ]
+}

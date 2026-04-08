@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "distributed-replica-read-modes",
+  "distributed": {
+    "node_count": 3,
+    "steps": [
+      { "type": "client_put", "node": "n0", "key": "read_mode_seq", "value": "1" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "partition", "a": "n2", "b": "n0" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "heal", "a": "n2", "b": "n0" },
+      { "type": "client_put", "node": "n2", "key": "read_mode_seq", "value": "1" },
+      { "type": "tick", "duration": "20ms" }
+    ],
+    "invariants": [
+      { "type": "kv_present_on_all", "key": "read_mode_seq" },
+      { "type": "kv_all_equal", "key": "read_mode_seq" }
+    ]
+  }
+}

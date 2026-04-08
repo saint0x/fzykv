@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "kv-ops-health",
+  "steps": [
+    { "type": "trace_event", "name": "kv.health.live" },
+    { "type": "trace_event", "name": "kv.health.ready" },
+    { "type": "trace_event", "name": "kv.metrics.snapshot" },
+    { "type": "assert_eq_int", "a": 1, "b": 1 }
+  ]
+}

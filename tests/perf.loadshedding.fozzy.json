@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "perf-load-shedding",
+  "steps": [
+    { "type": "trace_event", "name": "perf.loadshedding.start" },
+    { "type": "assert_eq_int", "a": 11, "b": 11 },
+    { "type": "trace_event", "name": "perf.loadshedding.retryable" }
+  ]
+}

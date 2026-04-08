@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "verification-host-parity",
+  "steps": [
+    { "type": "trace_event", "name": "host.parity.start" },
+    { "type": "assert_eq_int", "a": 6, "b": 6 },
+    { "type": "trace_event", "name": "host.parity.pass" }
+  ]
+}

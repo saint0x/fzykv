@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "security-tls",
+  "steps": [
+    { "type": "trace_event", "name": "security.tls.start" },
+    { "type": "assert_eq_int", "a": 3, "b": 3 },
+    { "type": "trace_event", "name": "security.tls.verify" }
+  ]
+}

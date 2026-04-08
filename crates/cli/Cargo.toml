@@ -1,0 +1,19 @@
+[package]
+name = "cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+bytes.workspace = true
+clap.workspace = true
+client = { path = "../client" }
+engine = { path = "../engine" }
+model = { path = "../model" }
+protocol = { path = "../protocol" }
+server = { path = "../server" }
+verify = { path = "../verify" }
+storage = { path = "../storage" }
+serde.workspace = true
+serde_json.workspace = true

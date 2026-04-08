@@ -1,0 +1,12 @@
+[package]
+name = "verify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+engine = { path = "../engine" }
+model = { path = "../model" }
+sha2.workspace = true
+serde.workspace = true

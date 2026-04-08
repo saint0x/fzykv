@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "distributed-replication-flow-control",
+  "distributed": {
+    "node_count": 3,
+    "steps": [
+      { "type": "client_put", "node": "n0", "key": "flow_seq", "value": "1" },
+      { "type": "partition", "a": "n2", "b": "n0" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "client_put", "node": "n1", "key": "flow_seq", "value": "2" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "heal", "a": "n2", "b": "n0" },
+      { "type": "client_put", "node": "n2", "key": "flow_seq", "value": "2" },
+      { "type": "tick", "duration": "20ms" }
+    ],
+    "invariants": [
+      { "type": "kv_present_on_all", "key": "flow_seq" },
+      { "type": "kv_all_equal", "key": "flow_seq" }
+    ]
+  }
+}

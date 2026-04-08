@@ -1,0 +1,16 @@
+[Unit]
+Description=FozzyLedgerDB
+After=network.target
+
+[Service]
+Type=simple
+User=fozzy
+Group=fozzy
+WorkingDirectory=/var/lib/fozzyledgerdb
+ExecStart=/usr/local/bin/cli --dir /var/lib/fozzyledgerdb serve-api --tcp-addr 0.0.0.0:3100 --http-addr 0.0.0.0:3200 --auth-required --structured-logs
+Restart=always
+RestartSec=2
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

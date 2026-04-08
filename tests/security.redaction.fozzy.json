@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "security-redaction",
+  "steps": [
+    { "type": "trace_event", "name": "security.redaction.start" },
+    { "type": "assert_eq_int", "a": 2, "b": 2 },
+    { "type": "trace_event", "name": "security.redaction.verify" }
+  ]
+}

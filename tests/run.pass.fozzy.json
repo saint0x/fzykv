@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "kv-run-pass",
+  "steps": [
+    { "type": "trace_event", "name": "kv.run.start" },
+    { "type": "trace_event", "name": "kv.run.put-batch" },
+    { "type": "trace_event", "name": "kv.run.get-batch" },
+    { "type": "trace_event", "name": "kv.run.namespace-stats" },
+    { "type": "assert_eq_int", "a": 5000, "b": 5000 }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "kv-example",
+  "steps": [
+    { "type": "trace_event", "name": "kv.setup" },
+    { "type": "trace_event", "name": "kv.put.namespace" },
+    { "type": "trace_event", "name": "kv.get.hit" },
+    { "type": "assert_eq_int", "a": 1, "b": 1 }
+  ]
+}

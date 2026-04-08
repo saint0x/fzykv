@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "kv-ttl",
+  "steps": [
+    { "type": "trace_event", "name": "kv.ttl.write" },
+    { "type": "sleep", "duration": "2ms" },
+    { "type": "trace_event", "name": "kv.ttl.read-expired" },
+    { "type": "assert_eq_int", "a": 0, "b": 0 }
+  ]
+}

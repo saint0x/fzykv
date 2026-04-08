@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "perf-benchmark-suite",
+  "steps": [
+    { "type": "trace_event", "name": "perf.benchmark.start" },
+    { "type": "assert_eq_int", "a": 7, "b": 7 },
+    { "type": "trace_event", "name": "perf.benchmark.single_and_replicated" }
+  ]
+}

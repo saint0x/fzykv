@@ -1,0 +1,16 @@
+# Build artifacts
+/target/
+
+# Local runtime artifacts
+/data/
+/traces/
+/.fozzy/runs/
+/.benchmarks/
+*.fozzy
+*.log
+
+# Local planning doc
+PLAN.md
+
+# OS files
+.DS_Store

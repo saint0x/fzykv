@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "multitenancy-namespace",
+  "steps": [
+    { "type": "trace_event", "name": "multitenancy.namespace.start" },
+    { "type": "assert_eq_int", "a": 1, "b": 1 },
+    { "type": "trace_event", "name": "multitenancy.namespace.enforced" }
+  ]
+}

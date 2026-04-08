@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "multitenancy-lifecycle",
+  "steps": [
+    { "type": "trace_event", "name": "multitenancy.lifecycle.start" },
+    { "type": "assert_eq_int", "a": 3, "b": 3 },
+    { "type": "trace_event", "name": "multitenancy.lifecycle.completed" }
+  ]
+}

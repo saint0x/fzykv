@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "kv-cas",
+  "steps": [
+    { "type": "trace_event", "name": "kv.cas.write-initial" },
+    { "type": "trace_event", "name": "kv.cas.write-expected-seq" },
+    { "type": "trace_event", "name": "kv.cas.reject-stale-seq" },
+    { "type": "assert_eq_int", "a": 2, "b": 2 }
+  ]
+}

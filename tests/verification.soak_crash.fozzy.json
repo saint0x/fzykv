@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "verification-soak-crash",
+  "distributed": {
+    "node_count": 4,
+    "steps": [
+      { "type": "client_put", "node": "n0", "key": "soak_seq", "value": "1" },
+      { "type": "crash", "node": "n2" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "client_put", "node": "n1", "key": "soak_seq", "value": "2" },
+      { "type": "restart", "node": "n2" },
+      { "type": "client_put", "node": "n3", "key": "soak_seq", "value": "3" },
+      { "type": "tick", "duration": "20ms" }
+    ],
+    "invariants": [
+      { "type": "kv_present_on_all", "key": "soak_seq" }
+    ]
+  }
+}

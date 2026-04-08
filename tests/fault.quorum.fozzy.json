@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "fault-quorum-safety",
+  "distributed": {
+    "node_count": 3,
+    "steps": [
+      { "type": "client_put", "node": "n0", "key": "quorum_seq", "value": "1" },
+      { "type": "partition", "a": "n0", "b": "n1" },
+      { "type": "partition", "a": "n0", "b": "n2" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "client_put", "node": "n1", "key": "quorum_seq", "value": "2" },
+      { "type": "client_put", "node": "n2", "key": "quorum_seq", "value": "2" },
+      { "type": "restart", "node": "n0" },
+      { "type": "heal", "a": "n0", "b": "n1" },
+      { "type": "heal", "a": "n0", "b": "n2" },
+      { "type": "tick", "duration": "20ms" }
+    ],
+    "invariants": [
+      { "type": "kv_present_on_all", "key": "quorum_seq" },
+      { "type": "kv_all_equal", "key": "quorum_seq" }
+    ]
+  }
+}

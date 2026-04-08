@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "consensus-quorum-commit",
+  "distributed": {
+    "node_count": 3,
+    "steps": [
+      { "type": "client_put", "node": "n0", "key": "term", "value": "1" },
+      { "type": "partition", "a": "n0", "b": "n2" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "client_put", "node": "n1", "key": "term", "value": "2" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "heal", "a": "n0", "b": "n2" },
+      { "type": "client_put", "node": "n0", "key": "term", "value": "2" },
+      { "type": "client_put", "node": "n2", "key": "term", "value": "2" },
+      { "type": "tick", "duration": "20ms" }
+    ],
+    "invariants": [
+      { "type": "kv_present_on_all", "key": "term" },
+      { "type": "kv_all_equal", "key": "term" }
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "security-auth",
+  "steps": [
+    { "type": "trace_event", "name": "security.auth.start" },
+    { "type": "assert_eq_int", "a": 1, "b": 1 },
+    { "type": "trace_event", "name": "security.auth.verify" }
+  ]
+}

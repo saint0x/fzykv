@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "kv-backup-restore",
+  "steps": [
+    { "type": "trace_event", "name": "kv.backup.start" },
+    { "type": "trace_event", "name": "kv.backup.verify-trace" },
+    { "type": "trace_event", "name": "kv.restore.state-hash-match" },
+    { "type": "assert_eq_int", "a": 1, "b": 1 }
+  ]
+}

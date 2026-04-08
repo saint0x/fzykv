@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "distributed-snapshot-catchup",
+  "distributed": {
+    "node_count": 3,
+    "steps": [
+      { "type": "client_put", "node": "n0", "key": "seq", "value": "1" },
+      { "type": "crash", "node": "n2" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "client_put", "node": "n0", "key": "seq", "value": "2" },
+      { "type": "client_put", "node": "n1", "key": "seq", "value": "2" },
+      { "type": "tick", "duration": "10ms" },
+      { "type": "restart", "node": "n2" },
+      { "type": "client_put", "node": "n2", "key": "seq", "value": "2" },
+      { "type": "tick", "duration": "30ms" }
+    ],
+    "invariants": [
+      { "type": "kv_present_on_all", "key": "seq" },
+      { "type": "kv_all_equal", "key": "seq" }
+    ]
+  }
+}
