@@ -1,5 +1,5 @@
-use std::path::PathBuf;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -268,7 +268,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..ServerOptions::default()
             };
             if let (Some(key_id), Some(secret_env)) = (api_key_id, api_key_secret_env) {
-                options = options.with_env_api_key(key_id, secret_env, parse_role(&api_key_role))?;
+                options =
+                    options.with_env_api_key(key_id, secret_env, parse_role(&api_key_role))?;
             }
             let server = Arc::new(KvServer::with_options(Arc::clone(&engine), options));
             let tcp_server = Arc::clone(&server);
@@ -338,7 +339,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             key,
             limit,
         } => {
-            print_json(&demo_client(engine).list_key_versions(KeyRef::new(namespace, key), limit)?)?;
+            print_json(
+                &demo_client(engine).list_key_versions(KeyRef::new(namespace, key), limit)?,
+            )?;
         }
         Command::NamespaceStats { namespace } => {
             print_json(&demo_client(engine).namespace_stats(namespace)?)?;
@@ -382,7 +385,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             print_json(&engine.hot_backup(out_dir, archive_wal)?)?;
         }
         Command::RestorePitr { backup_dir } => {
-            print_json(&KvEngine::restore_from_backup(backup_dir, &args.dir, None)?.snapshot_info())?;
+            print_json(
+                &KvEngine::restore_from_backup(backup_dir, &args.dir, None)?.snapshot_info(),
+            )?;
         }
         Command::E2eLive { tcp_addr } => {
             run_live_e2e(engine, tcp_addr)?;
@@ -610,7 +615,11 @@ fn run_spec_bench_with_gates(
         std::fs::remove_dir_all(&bench_dir)?;
     }
     std::fs::create_dir_all(&bench_dir)?;
-    let engine = Arc::new(KvEngine::open(engine_config_for_bench_dir(args, &bench_dir, fsync_never))?);
+    let engine = Arc::new(KvEngine::open(engine_config_for_bench_dir(
+        args,
+        &bench_dir,
+        fsync_never,
+    ))?);
     let bench_server_options = ServerOptions {
         max_batch_size: write_batch.max(16_384),
         max_query_limit: large_batch.max(100_000),
@@ -732,8 +741,10 @@ fn run_spec_bench_with_gates(
         let after_writes = write_ops.load(Ordering::Relaxed);
         let after_reads = read_ops.load(Ordering::Relaxed);
         samples.push(BenchSample {
-            write_keys_per_sec: (after_writes.saturating_sub(before_writes)) as f64 / window_secs as f64,
-            read_keys_per_sec: (after_reads.saturating_sub(before_reads)) as f64 / window_secs as f64,
+            write_keys_per_sec: (after_writes.saturating_sub(before_writes)) as f64
+                / window_secs as f64,
+            read_keys_per_sec: (after_reads.saturating_sub(before_reads)) as f64
+                / window_secs as f64,
         });
     }
 
@@ -813,15 +824,16 @@ fn bench_tcp_addr(base: &str, bench_name: &str) -> String {
     let Ok(addr) = base.parse::<SocketAddr>() else {
         return base.to_string();
     };
-    let hash = bench_name
-        .bytes()
-        .fold(0u16, |acc, byte| acc.wrapping_mul(31).wrapping_add(byte as u16));
+    let hash = bench_name.bytes().fold(0u16, |acc, byte| {
+        acc.wrapping_mul(31).wrapping_add(byte as u16)
+    });
     let offset = (hash % 10_000).max(1);
     let span = u16::MAX.saturating_sub(1024);
     let port = 1024 + ((addr.port().saturating_sub(1024)).wrapping_add(offset) % span.max(1));
     SocketAddr::new(addr.ip(), port).to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_prod_bench(
     args: &Args,
     mode: String,
@@ -841,9 +853,9 @@ fn run_prod_bench(
         vec![8]
     };
     let mixed_candidates: Vec<(usize, usize, usize)> = if mode == "tcp" {
-        vec![(8, 8, 256), (12, 8, 256)]
+        vec![(9, 5, 256), (10, 5, 256), (10, 6, 256), (9, 6, 256)]
     } else {
-        vec![(8, 8, 256)]
+        vec![(16, 2, 256), (10, 4, 256), (12, 4, 256)]
     };
 
     let rounds = rounds.max(1);
@@ -868,10 +880,14 @@ fn run_prod_bench(
                 true,
                 false,
             )?;
-            let _ = std::fs::remove_dir_all(args.dir.join(format!("bench-prod-write-r{round}-{idx}")));
+            let _ =
+                std::fs::remove_dir_all(args.dir.join(format!("bench-prod-write-r{round}-{idx}")));
             if best_write
                 .as_ref()
-                .map(|current| report.sustained_write_keys_per_sec_min > current.sustained_write_keys_per_sec_min)
+                .map(|current| {
+                    report.sustained_write_keys_per_sec_min
+                        > current.sustained_write_keys_per_sec_min
+                })
                 .unwrap_or(true)
             {
                 best_write = Some(report);
@@ -901,7 +917,8 @@ fn run_prod_bench(
                 false,
                 true,
             )?;
-            let _ = std::fs::remove_dir_all(args.dir.join(format!("bench-prod-read-r{round}-{idx}")));
+            let _ =
+                std::fs::remove_dir_all(args.dir.join(format!("bench-prod-read-r{round}-{idx}")));
             if should_replace_read_candidate(best_read.as_ref(), &report) {
                 best_read = Some(report);
             }
@@ -932,7 +949,8 @@ fn run_prod_bench(
                 false,
                 false,
             )?;
-            let _ = std::fs::remove_dir_all(args.dir.join(format!("bench-prod-mixed-r{round}-{idx}")));
+            let _ =
+                std::fs::remove_dir_all(args.dir.join(format!("bench-prod-mixed-r{round}-{idx}")));
             if should_replace_mixed_candidate(best_mixed.as_ref(), &report) {
                 best_mixed = Some(report);
             }
@@ -988,8 +1006,10 @@ fn should_replace_read_candidate(current: Option<&BenchReport>, candidate: &Benc
             if candidate_latency_pass != current_latency_pass {
                 return candidate_latency_pass;
             }
-            if candidate.sustained_read_keys_per_sec_min != current.sustained_read_keys_per_sec_min {
-                return candidate.sustained_read_keys_per_sec_min > current.sustained_read_keys_per_sec_min;
+            if candidate.sustained_read_keys_per_sec_min != current.sustained_read_keys_per_sec_min
+            {
+                return candidate.sustained_read_keys_per_sec_min
+                    > current.sustained_read_keys_per_sec_min;
             }
             candidate.hot_batch_ms_p95 < current.hot_batch_ms_p95
         }
@@ -1010,8 +1030,8 @@ fn should_replace_mixed_candidate(current: Option<&BenchReport>, candidate: &Ben
             if candidate_floor != current_floor {
                 return candidate_floor > current_floor;
             }
-            let candidate_sum =
-                candidate.sustained_write_keys_per_sec_min + candidate.sustained_read_keys_per_sec_min;
+            let candidate_sum = candidate.sustained_write_keys_per_sec_min
+                + candidate.sustained_read_keys_per_sec_min;
             let current_sum =
                 current.sustained_write_keys_per_sec_min + current.sustained_read_keys_per_sec_min;
             if candidate_sum != current_sum {
@@ -1198,7 +1218,9 @@ enum BenchClient {
 impl BenchClient {
     fn prepare_get_values(&self, keys: &[KeyRef]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         match self {
-            BenchClient::InProc(_) => Err("prepared requests unsupported for in-process client".into()),
+            BenchClient::InProc(_) => {
+                Err("prepared requests unsupported for in-process client".into())
+            }
             BenchClient::Tcp(_) => Ok(encode_binary_request(&Request::GetValues(keys.to_vec()))?),
         }
     }
@@ -1213,7 +1235,10 @@ impl BenchClient {
         }
     }
 
-    fn get_values(&self, keys: Vec<KeyRef>) -> Result<Vec<model::ValueEntry>, Box<dyn std::error::Error>> {
+    fn get_values(
+        &self,
+        keys: Vec<KeyRef>,
+    ) -> Result<Vec<model::ValueEntry>, Box<dyn std::error::Error>> {
         match self {
             BenchClient::InProc(client) => Ok(client.get_batch(keys)?),
             BenchClient::Tcp(client) => match client.request(Request::GetValues(keys))? {
@@ -1228,7 +1253,9 @@ impl BenchClient {
         prepared: &[u8],
     ) -> Result<Vec<model::ValueEntry>, Box<dyn std::error::Error>> {
         match self {
-            BenchClient::InProc(_) => Err("prepared requests unsupported for in-process client".into()),
+            BenchClient::InProc(_) => {
+                Err("prepared requests unsupported for in-process client".into())
+            }
             BenchClient::Tcp(client) => match client.request_preencoded(prepared)? {
                 protocol::Response::Values(values) => Ok(values),
                 other => Err(format!("unexpected response: {other:?}").into()),

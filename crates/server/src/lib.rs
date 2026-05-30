@@ -127,18 +127,19 @@ impl KvServer {
 
     pub fn handle(&self, request: Request) -> Response {
         if let Some(limiter) = &self.limiter {
-            if !limiter
-                .lock()
-                .expect("rate limiter")
-                .allow()
-            {
-                return api_error("rate_limited", "server rate limit exceeded", true, "throttle");
+            if !limiter.lock().expect("rate limiter").allow() {
+                return api_error(
+                    "rate_limited",
+                    "server rate limit exceeded",
+                    true,
+                    "throttle",
+                );
             }
         }
 
         let (request, role) = match self.authorize_request(request) {
             Ok(auth) => auth,
-            Err(resp) => return resp,
+            Err(resp) => return *resp,
         };
 
         match request {
@@ -155,7 +156,12 @@ impl KvServer {
                     return api_error("forbidden", "write role required", false, "auth");
                 }
                 if batch.len() > self.options.max_batch_size {
-                    return api_error("batch_too_large", "batch exceeds max batch size", false, "request");
+                    return api_error(
+                        "batch_too_large",
+                        "batch exceeds max batch size",
+                        false,
+                        "request",
+                    );
                 }
                 self.engine
                     .put_values(&batch)
@@ -167,7 +173,12 @@ impl KvServer {
                     return api_error("forbidden", "write role required", false, "auth");
                 }
                 if batch.len() > self.options.max_batch_size {
-                    return api_error("batch_too_large", "batch exceeds max batch size", false, "request");
+                    return api_error(
+                        "batch_too_large",
+                        "batch exceeds max batch size",
+                        false,
+                        "request",
+                    );
                 }
                 self.engine
                     .delete_values(&batch)
@@ -182,7 +193,12 @@ impl KvServer {
                 .unwrap_or_else(|err| map_engine_error(&err.to_string())),
             Request::GetValues(keys) => {
                 if keys.len() > self.options.max_query_limit {
-                    return api_error("query_too_large", "query exceeds max query limit", false, "request");
+                    return api_error(
+                        "query_too_large",
+                        "query exceeds max query limit",
+                        false,
+                        "request",
+                    );
                 }
                 Response::Values(self.engine.get_batch(&keys))
             }
@@ -205,7 +221,9 @@ impl KvServer {
             }
             Request::SnapshotInfo => Response::SnapshotInfo(self.engine.snapshot_info()),
             Request::Metrics => Response::Metrics(self.engine.metrics()),
-            Request::ReplicationSlo => Response::ReplicationSlo(self.engine.replication_slo_status()),
+            Request::ReplicationSlo => {
+                Response::ReplicationSlo(self.engine.replication_slo_status())
+            }
             Request::Compact => {
                 if !matches!(role, Role::Admin) {
                     return api_error("forbidden", "admin role required", false, "auth");
@@ -245,7 +263,9 @@ impl KvServer {
                 ok: true,
                 message: "ok".to_string(),
             },
-            Request::Signed { .. } => Response::Error("unexpected nested signed request".to_string()),
+            Request::Signed { .. } => {
+                Response::Error("unexpected nested signed request".to_string())
+            }
         }
     }
 
@@ -281,16 +301,22 @@ impl KvServer {
         Ok(())
     }
 
-    fn authorize_request(&self, request: Request) -> Result<(Request, Role), Response> {
+    fn authorize_request(&self, request: Request) -> Result<(Request, Role), Box<Response>> {
         if !self.options.auth_required {
             return Ok((request, Role::Admin));
         }
         let Request::Signed { api_key_id, .. } = &request else {
-            return Err(api_error("unauthorized", "missing request signature", false, "auth"));
+            return Err(Box::new(api_error(
+                "unauthorized",
+                "missing request signature",
+                false,
+                "auth",
+            )));
         };
-        let api_key = self.options.api_keys.get(api_key_id).ok_or_else(|| {
-            api_error("unauthorized", "unknown api key", false, "auth")
-        })?;
+        let api_key =
+            self.options.api_keys.get(api_key_id).ok_or_else(|| {
+                Box::new(api_error("unauthorized", "unknown api key", false, "auth"))
+            })?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or(Duration::from_secs(0))
@@ -301,7 +327,7 @@ impl KvServer {
             self.options.signature_max_skew_ms,
             now,
         )
-        .map_err(|message| api_error("unauthorized", &message, false, "auth"))?;
+        .map_err(|message| Box::new(api_error("unauthorized", &message, false, "auth")))?;
         Ok((inner.expect("signed request").clone(), api_key.role))
     }
 
@@ -316,11 +342,13 @@ impl KvServer {
             }
             let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
             stream.read_exact(&mut body)?;
-            let request = decode_binary_request(&body)
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string()))?;
+            let request = decode_binary_request(&body).map_err(|err| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string())
+            })?;
             let response = self.handle(request);
-            let bytes = encode_binary_response(&response)
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string()))?;
+            let bytes = encode_binary_response(&response).map_err(|err| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string())
+            })?;
             stream.write_all(&(bytes.len() as u32).to_be_bytes())?;
             stream.write_all(&bytes)?;
         }
@@ -346,7 +374,8 @@ impl KvServer {
 }
 
 fn extract_http_body(bytes: &[u8]) -> &[u8] {
-    bytes.windows(4)
+    bytes
+        .windows(4)
         .position(|window| window == b"\r\n\r\n")
         .map(|idx| &bytes[idx + 4..])
         .unwrap_or(bytes)

@@ -12,12 +12,12 @@ INPROC_DIR="/tmp/fzykv-bench-inproc-$STAMP"
 TCP_DIR="/tmp/fzykv-bench-tcp-$STAMP"
 TCP_ADDR="127.0.0.1:4320"
 
-if command -v tput >/dev/null 2>&1; then
-  BOLD="$(tput bold)"
-  GREEN="$(tput setaf 2)"
-  BLUE="$(tput setaf 4)"
-  RED="$(tput setaf 1)"
-  RESET="$(tput sgr0)"
+if command -v tput >/dev/null 2>&1 && [ "${TERM:-}" != "dumb" ]; then
+  BOLD="$(tput bold || true)"
+  GREEN="$(tput setaf 2 || true)"
+  BLUE="$(tput setaf 4 || true)"
+  RED="$(tput setaf 1 || true)"
+  RESET="$(tput sgr0 || true)"
 else
   BOLD=""
   GREEN=""

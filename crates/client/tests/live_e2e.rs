@@ -37,11 +37,12 @@ fn tcp_e2e_put_get_and_namespace_stats_work() {
     let dir = temp_dir();
     let engine = Arc::new(KvEngine::open(EngineConfig::new(&dir)).expect("engine"));
     let server = Arc::new(KvServer::new(engine));
-    let port = 43000 + (SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time")
-        .as_millis()
-        % 1000) as u16;
+    let port = 43000
+        + (SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_millis()
+            % 1000) as u16;
     let addr = format!("127.0.0.1:{port}");
     let server_addr = addr.clone();
     thread::spawn(move || {

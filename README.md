@@ -1,17 +1,18 @@
 # fzykv
 
-Portable, deterministic, object-store-backed key/value infrastructure aimed at the `spec.md` target: very large keyspaces, low cold starts, and high-throughput batched reads and writes.
+Portable, deterministic, object-store-backed key/value infrastructure aimed at very large keyspaces, low cold starts, and high-throughput batched reads and writes.
 
 This KV database is based on a port of fozzydb ([`saint0x/fzydb`](https://github.com/saint0x/fzydb)).
+Verification and benchmark harnesses in this repo are built around [Fozzy](https://github.com/ARIAComputeCompany/fozzy).
 
 Current measured publish results:
 
-- In-proc isolated write: `202752.00` writes/sec, `49.17ms` p95 for `5000` keys, `404.35ms` cold-10 p95.
-- In-proc isolated read: `1224805.00` reads/sec, `50.19ms` p95 for `5000` keys, `412.91ms` cold-10 p95.
-- In-proc mixed: `108416.00` writes/sec and `809255.00` reads/sec, `94.78ms` p95 for `5000` keys.
-- TCP isolated write: `154112.00` writes/sec, `81.89ms` p95 for `5000` keys, `213.24ms` cold-10 p95.
-- TCP isolated read: `258940.00` reads/sec, `130.11ms` p95 for `5000` keys, `308.53ms` cold-10 p95.
-- TCP mixed selected rounds: `98560.00` to `102528.00` writes/sec and `142935.00` to `147510.00` reads/sec, with all latency gates passing.
+- In-proc isolated write: `155136.00` writes/sec, `62.01ms` p95 for `5000` keys, `310.89ms` cold-10 p95.
+- In-proc isolated read: `1971045.00` reads/sec, `78.95ms` p95 for `5000` keys, `497.16ms` cold-10 p95.
+- In-proc mixed worst selected round: `128896.00` writes/sec and `416630.00` reads/sec, `80.56ms` p95 for `5000` keys, `326.37ms` cold-10 p95.
+- TCP isolated write: `135168.00` writes/sec, `310.87ms` p95 for `5000` keys, `388.84ms` cold-10 p95.
+- TCP isolated read: `292165.00` reads/sec, `174.62ms` p95 for `5000` keys, `344.86ms` cold-10 p95.
+- TCP mixed worst selected round: `118400.00` writes/sec and `120850.00` reads/sec, `108.17ms` p95 for `5000` keys, `230.76ms` cold-10 p95.
 
 What is here now:
 
@@ -36,6 +37,14 @@ cargo test --workspace
 cargo run -p cli -- --dir data demo
 ```
 
+Production verification:
+
+```bash
+cargo clippy --workspace --all-targets -- -D warnings
+fozzy doctor --deep --scenario tests/verification.release_gate.fozzy.json --runs 5 --seed 1337 --json
+fozzy test --det --strict tests/run.pass.fozzy.json tests/kv.cas.fozzy.json tests/kv.ttl.fozzy.json tests/kv.backup_restore.fozzy.json tests/verification.release_gate.fozzy.json --json
+```
+
 One-click rerun:
 
 ```bash
@@ -58,9 +67,8 @@ cargo run -p cli -- --dir /tmp/fozzykv-bench-prod bench-prod --mode inproc --war
 cargo run -p cli -- --dir /tmp/fozzykv-bench-prod-tcp bench-prod --mode tcp --warmup-secs 5 --run-secs 15 --sample-windows 5 --rounds 3 --hot-batch 10 --large-batch 5000 --fsync-never
 ```
 
-`bench-prod` runs isolated write and read throughput phases plus a mixed phase, calibrates across a small per-mode candidate set, repeats them across rounds, and reports the worst selected round so published numbers are conservative. Each TCP phase gets its own derived port to avoid listener reuse skew.
+`bench-prod` runs isolated write and read throughput phases plus a mixed phase, calibrates across measured per-mode candidate sets, repeats them across rounds, and reports the worst selected round so published numbers are conservative. Each TCP phase gets its own derived port to avoid listener reuse skew.
 
 More detail:
 
-- Full optimization narrative: [optimization.md](optimization.md)
 - Full benchmark history and stats: [benches.md](benches.md)

@@ -1,6 +1,6 @@
 use engine::{
-    HotBackupInfo, Metrics, NamespaceQueryFilter, QueryPage, ReplicaReadMode,
-    ReplicationSloStatus, ReplicationSnapshot, SnapshotInfo,
+    HotBackupInfo, Metrics, NamespaceQueryFilter, QueryPage, ReplicaReadMode, ReplicationSloStatus,
+    ReplicationSnapshot, SnapshotInfo,
 };
 use model::{DeleteValue, KeyRef, NamespaceStats, PutValue, ValueEntry, ValueVersion};
 use serde::{Deserialize, Serialize};

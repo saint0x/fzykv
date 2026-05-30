@@ -5,8 +5,8 @@ use std::thread;
 use std::time::Duration;
 
 use engine::{
-    HotBackupInfo, Metrics, NamespaceQueryFilter, QueryPage, ReplicaReadMode,
-    ReplicationSloStatus, ReplicationSnapshot, SnapshotInfo,
+    HotBackupInfo, Metrics, NamespaceQueryFilter, QueryPage, ReplicaReadMode, ReplicationSloStatus,
+    ReplicationSnapshot, SnapshotInfo,
 };
 use model::{DeleteValue, KeyRef, NamespaceStats, PutValue, ValueEntry, ValueVersion};
 use protocol::{
@@ -61,7 +61,11 @@ pub trait KvClient {
         page_token: Option<String>,
         filter: Option<NamespaceQueryFilter>,
     ) -> Result<QueryPage<ValueEntry>, ClientError>;
-    fn list_key_versions(&self, key: KeyRef, limit: usize) -> Result<Vec<ValueVersion>, ClientError>;
+    fn list_key_versions(
+        &self,
+        key: KeyRef,
+        limit: usize,
+    ) -> Result<Vec<ValueVersion>, ClientError>;
     fn namespace_stats(&self, namespace: String) -> Result<NamespaceStats, ClientError>;
     fn snapshot_info(&self) -> Result<SnapshotInfo, ClientError>;
     fn metrics(&self) -> Result<Metrics, ClientError>;
@@ -117,7 +121,10 @@ impl InProcessClient {
             let response = self.server.handle(request);
             match &response {
                 Response::ApiError(err) if err.retryable && attempt < self.retry.max_retries => {
-                    let delay = self.retry.base_delay_ms.saturating_mul((attempt + 1) as u64);
+                    let delay = self
+                        .retry
+                        .base_delay_ms
+                        .saturating_mul((attempt + 1) as u64);
                     thread::sleep(Duration::from_millis(delay));
                 }
                 Response::ApiError(err) => {
@@ -212,7 +219,11 @@ impl KvClient for InProcessClient {
         }
     }
 
-    fn list_key_versions(&self, key: KeyRef, limit: usize) -> Result<Vec<ValueVersion>, ClientError> {
+    fn list_key_versions(
+        &self,
+        key: KeyRef,
+        limit: usize,
+    ) -> Result<Vec<ValueVersion>, ClientError> {
         match self.request_with_retry(Request::ListKeyVersions { key, limit })? {
             Response::ValueVersions(versions) => Ok(versions),
             _ => Err(ClientError::UnexpectedResponse),
@@ -318,7 +329,8 @@ impl TcpClient {
         } else {
             request
         };
-        let bytes = encode_binary_request(&request).map_err(|e| ClientError::Codec(e.to_string()))?;
+        let bytes =
+            encode_binary_request(&request).map_err(|e| ClientError::Codec(e.to_string()))?;
         self.request_preencoded(&bytes)
     }
 

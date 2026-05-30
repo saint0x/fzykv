@@ -1,22 +1,28 @@
 pub mod consensus;
 
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, TrySendError};
-use std::sync::{Arc, Mutex, RwLock, RwLockWriteGuard};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use ahash::AHashMap as HashMap;
 use bytes::Bytes;
+use crc32fast::Hasher;
 use crossbeam_channel::{bounded, Receiver, Sender, TryRecvError};
+use dashmap::DashMap;
 use model::{
     validate_delete, validate_put, DeleteValue, KeyRef, NamespaceStats, PutValue, ValidationError,
     ValueEntry, ValueVersion, FLAG_TOMBSTONE,
 };
+use parking_lot::{
+    Mutex as ParkingLotMutex, MutexGuard as ParkingLotMutexGuard, RwLock as ParkingLotRwLock,
+    RwLockReadGuard as ParkingLotRwLockReadGuard, RwLockWriteGuard as ParkingLotRwLockWriteGuard,
+};
 use rayon::prelude::*;
-use crc32fast::Hasher;
 use serde::{Deserialize, Serialize};
 use storage::{
     read_catalog, read_checkpoint, read_checkpoint_encrypted, write_catalog, write_checkpoint,
@@ -25,6 +31,87 @@ use storage::{
     STORAGE_VERSION,
 };
 use thiserror::Error;
+
+#[derive(Debug)]
+struct LockError;
+
+impl std::fmt::Display for LockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("lock unavailable")
+    }
+}
+
+impl std::error::Error for LockError {}
+
+struct Mutex<T>(ParkingLotMutex<T>);
+
+impl<T> Mutex<T> {
+    fn new(value: T) -> Self {
+        Self(ParkingLotMutex::new(value))
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, T>, LockError> {
+        Ok(MutexGuard(self.0.lock()))
+    }
+}
+
+struct MutexGuard<'a, T>(ParkingLotMutexGuard<'a, T>);
+
+impl<T> Deref for MutexGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> DerefMut for MutexGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+struct RwLock<T>(ParkingLotRwLock<T>);
+
+impl<T> RwLock<T> {
+    fn new(value: T) -> Self {
+        Self(ParkingLotRwLock::new(value))
+    }
+
+    fn read(&self) -> Result<RwLockReadGuard<'_, T>, LockError> {
+        Ok(RwLockReadGuard(self.0.read()))
+    }
+
+    fn write(&self) -> Result<RwLockWriteGuard<'_, T>, LockError> {
+        Ok(RwLockWriteGuard(self.0.write()))
+    }
+}
+
+struct RwLockReadGuard<'a, T>(ParkingLotRwLockReadGuard<'a, T>);
+
+impl<T> Deref for RwLockReadGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+struct RwLockWriteGuard<'a, T>(ParkingLotRwLockWriteGuard<'a, T>);
+
+impl<T> Deref for RwLockWriteGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> DerefMut for RwLockWriteGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum FsyncMode {
@@ -92,7 +179,9 @@ impl EngineConfig {
 
 #[derive(Debug, Error)]
 pub enum ApplyError {
-    #[error("compare-and-set sequence mismatch for key {key:?}: expected={expected} actual={actual:?}")]
+    #[error(
+        "compare-and-set sequence mismatch for key {key:?}: expected={expected} actual={actual:?}"
+    )]
     CasMismatch {
         key: KeyRef,
         expected: u64,
@@ -278,10 +367,25 @@ enum Command {
     Commit(Event, mpsc::Sender<Result<u64, EngineError>>),
 }
 
+type CommitReply = mpsc::Sender<Result<u64, EngineError>>;
+type GroupedCommand = (Event, Vec<CommitReply>);
+
+struct WriterRuntime {
+    wal: Arc<Mutex<Wal>>,
+    shards: Arc<Vec<RwLock<ShardState>>>,
+    hot_cache: Arc<DashMap<KeyRef, ValueEntry>>,
+    next_seq: Arc<AtomicU64>,
+    metrics: Arc<RwLock<Metrics>>,
+    subscribers: Arc<RwLock<Vec<mpsc::SyncSender<ReplicationRecord>>>>,
+    commit_barrier: Arc<RwLock<()>>,
+    config: EngineConfig,
+}
+
 pub struct KvEngine {
     tx: Sender<Command>,
     wal: Arc<Mutex<Wal>>,
     shards: Arc<Vec<RwLock<ShardState>>>,
+    hot_cache: Arc<DashMap<KeyRef, ValueEntry>>,
     next_seq: Arc<AtomicU64>,
     metrics: Arc<RwLock<Metrics>>,
     subscribers: Arc<RwLock<Vec<mpsc::SyncSender<ReplicationRecord>>>>,
@@ -304,8 +408,11 @@ pub struct ReplicationSloStatus {
 impl KvEngine {
     pub fn open(config: EngineConfig) -> Result<Self, EngineError> {
         fs::create_dir_all(&config.dir)?;
-        let mut wal =
-            Wal::open_with_options(wal_path(&config), config.fsync_mode.into(), wal_options(&config))?;
+        let mut wal = Wal::open_with_options(
+            wal_path(&config),
+            config.fsync_mode.into(),
+            wal_options(&config),
+        )?;
         let scrub = if config.wal_scrub_on_startup {
             Some(wal.scrub_checksum(config.wal_quarantine_corrupt)?)
         } else {
@@ -315,7 +422,8 @@ impl KvEngine {
         let checkpoint = read_checkpoint_for_config(&config, checkpoint_path(&config))?;
         let mut recovery_metrics = None;
         let mut shards = if let Some(checkpoint) = checkpoint.as_ref() {
-            let (shards, metrics) = shards_and_metrics_from_checkpoint_payload(&checkpoint.payload)?;
+            let (shards, metrics) =
+                shards_and_metrics_from_checkpoint_payload(&checkpoint.payload)?;
             recovery_metrics = Some((checkpoint.seq, metrics));
             shards
         } else {
@@ -329,14 +437,14 @@ impl KvEngine {
         let recovered_records = if wal_records.is_empty() {
             0
         } else {
-            let seq = checkpoint.as_ref().map(|checkpoint| checkpoint.seq).unwrap_or_default();
+            let seq = checkpoint
+                .as_ref()
+                .map(|checkpoint| checkpoint.seq)
+                .unwrap_or_default();
             let mut state = aggregate_state_from_shards(seq, &shards);
             let recovered = recover_from_wal(&mut state, wal_records)?;
             shards = shards_from_state(&state, shard_count());
-            recovery_metrics = Some((
-                state.seq,
-                metrics_from_state(&state, state.seq),
-            ));
+            recovery_metrics = Some((state.seq, metrics_from_state(&state, state.seq)));
             recovered
         };
         let recovery_elapsed_ms = recovery_started.elapsed().as_millis() as u64;
@@ -365,6 +473,8 @@ impl KvEngine {
 
         let worker_wal = Arc::clone(&wal);
         let worker_shards = Arc::clone(&shards);
+        let hot_cache = Arc::new(DashMap::new());
+        let worker_hot_cache = Arc::clone(&hot_cache);
         let worker_next_seq = Arc::clone(&next_seq);
         let worker_metrics = Arc::clone(&metrics);
         let worker_subscribers = Arc::clone(&subscribers);
@@ -374,13 +484,16 @@ impl KvEngine {
         thread::spawn(move || {
             writer_loop(
                 rx,
-                worker_wal,
-                worker_shards,
-                worker_next_seq,
-                worker_metrics,
-                worker_subscribers,
-                worker_barrier_thread,
-                worker_config,
+                WriterRuntime {
+                    wal: worker_wal,
+                    shards: worker_shards,
+                    hot_cache: worker_hot_cache,
+                    next_seq: worker_next_seq,
+                    metrics: worker_metrics,
+                    subscribers: worker_subscribers,
+                    commit_barrier: worker_barrier_thread,
+                    config: worker_config,
+                },
             );
         });
 
@@ -388,6 +501,7 @@ impl KvEngine {
             tx,
             wal,
             shards,
+            hot_cache,
             next_seq,
             metrics,
             subscribers,
@@ -400,11 +514,17 @@ impl KvEngine {
     }
 
     pub fn put_values(&self, batch: &[PutValue]) -> Result<u64, EngineError> {
-        self.send(Command::Commit(Event::PutValues(batch.to_vec()), mpsc::channel().0))
+        self.send(Command::Commit(
+            Event::PutValues(batch.to_vec()),
+            mpsc::channel().0,
+        ))
     }
 
     pub fn delete_values(&self, batch: &[DeleteValue]) -> Result<u64, EngineError> {
-        self.send(Command::Commit(Event::DeleteValues(batch.to_vec()), mpsc::channel().0))
+        self.send(Command::Commit(
+            Event::DeleteValues(batch.to_vec()),
+            mpsc::channel().0,
+        ))
     }
 
     pub fn compact(&self) -> Result<u64, EngineError> {
@@ -430,7 +550,9 @@ impl KvEngine {
             let mut metrics = self.metrics.write().expect("lock");
             metrics.checkpoints += 1;
             refresh_metrics(&mut metrics, &aggregate, seq);
-            if self.config.metadata_catalog_enabled && upsert_catalog(catalog_path(&self.config), seq)? {
+            if self.config.metadata_catalog_enabled
+                && upsert_catalog(catalog_path(&self.config), seq)?
+            {
                 metrics.metadata_catalog_updates += 1;
                 metrics.metadata_catalog_seq = seq;
             }
@@ -457,7 +579,12 @@ impl KvEngine {
             })?;
             let delta = apply_event_in_locked_shards(record.seq, event, &mut shard_guards)?;
             self.next_seq.store(record.seq, Ordering::SeqCst);
-            broadcast_replication(&self.subscribers, &self.metrics, record.seq, record.payload.clone());
+            broadcast_replication(
+                &self.subscribers,
+                &self.metrics,
+                record.seq,
+                record.payload.clone(),
+            );
             {
                 let mut metrics = self.metrics.write().expect("lock");
                 metrics.replicated_commits += 1;
@@ -482,6 +609,7 @@ impl KvEngine {
             versions: snapshot.versions,
         });
         replace_shards_from_state(&self.shards, &state);
+        self.hot_cache.clear();
         self.next_seq.store(state.seq, Ordering::SeqCst);
         write_checkpoint_for_config(
             &self.config,
@@ -526,15 +654,23 @@ impl KvEngine {
     pub fn get_batch(&self, keys: &[KeyRef]) -> Vec<ValueEntry> {
         let now = now_unix_ms();
         let mut grouped: HashMap<usize, Vec<&KeyRef>> = HashMap::new();
-        for key in keys {
-            grouped.entry(shard_index(key, self.shards.len())).or_default().push(key);
-        }
         let mut values = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some(entry) = self.cached_entry(key, now) {
+                values.push(entry);
+            } else {
+                grouped
+                    .entry(shard_index(key, self.shards.len()))
+                    .or_default()
+                    .push(key);
+            }
+        }
         for (shard_id, shard_keys) in grouped {
             let shard = self.shards[shard_id].read().expect("lock");
             for key in shard_keys {
                 if let Some(entry) = shard.entries.get(key).cloned() {
                     if !entry.tombstone && !is_expired(&entry, now) {
+                        self.hot_cache.insert(key.clone(), entry.clone());
                         values.push(entry);
                     }
                 }
@@ -557,7 +693,8 @@ impl KvEngine {
         for shard in self.shards.iter() {
             items.extend(
                 shard
-                    .read().expect("lock")
+                    .read()
+                    .expect("lock")
                     .entries
                     .values()
                     .filter(|entry| entry.key.namespace == namespace)
@@ -587,7 +724,9 @@ impl KvEngine {
     }
 
     pub fn list_key_versions(&self, key: &KeyRef, limit: usize) -> Vec<ValueVersion> {
-        let shard = self.shards[shard_index(key, self.shards.len())].read().expect("lock");
+        let shard = self.shards[shard_index(key, self.shards.len())]
+            .read()
+            .expect("lock");
         let mut versions = Vec::new();
         if let Some(entry) = shard.entries.get(key) {
             versions.push(version_from_entry(entry));
@@ -607,7 +746,11 @@ impl KvEngine {
         };
         for shard in self.shards.iter() {
             let shard = shard.read().expect("lock");
-            for entry in shard.entries.values().filter(|entry| entry.key.namespace == namespace) {
+            for entry in shard
+                .entries
+                .values()
+                .filter(|entry| entry.key.namespace == namespace)
+            {
                 stats.latest_seq = stats.latest_seq.max(entry.version_seq);
                 if entry.tombstone {
                     stats.tombstones += 1;
@@ -624,7 +767,10 @@ impl KvEngine {
                 .filter(|entry| entry.key.namespace == namespace)
                 .count() as u64;
             for versions in shard.history_by_key.values() {
-                for version in versions.iter().filter(|version| version.key.namespace == namespace) {
+                for version in versions
+                    .iter()
+                    .filter(|version| version.key.namespace == namespace)
+                {
                     let _ = version;
                     stats.versions += 1;
                 }
@@ -646,15 +792,33 @@ impl KvEngine {
     pub fn snapshot_info(&self) -> SnapshotInfo {
         let now = now_unix_ms();
         let state = aggregate_state_from_shards(self.next_seq.load(Ordering::SeqCst), &self.shards);
-        let live_keys = state.entries.values().filter(|entry| !entry.tombstone && !is_expired(entry, now)).count();
-        let expired_keys = state.entries.values().filter(|entry| !entry.tombstone && is_expired(entry, now)).count();
-        let tombstones = state.entries.values().filter(|entry| entry.tombstone).count();
-        let total_value_bytes = state.entries.values().filter(|entry| !entry.tombstone && !is_expired(entry, now)).map(|entry| entry.value.len() as u64).sum();
+        let live_keys = state
+            .entries
+            .values()
+            .filter(|entry| !entry.tombstone && !is_expired(entry, now))
+            .count();
+        let expired_keys = state
+            .entries
+            .values()
+            .filter(|entry| !entry.tombstone && is_expired(entry, now))
+            .count();
+        let tombstones = state
+            .entries
+            .values()
+            .filter(|entry| entry.tombstone)
+            .count();
+        let total_value_bytes = state
+            .entries
+            .values()
+            .filter(|entry| !entry.tombstone && !is_expired(entry, now))
+            .map(|entry| entry.value.len() as u64)
+            .sum();
         SnapshotInfo {
             seq: state.seq,
             live_keys,
             expired_keys,
-            total_versions: state.entries.len() + state.history_by_key.values().map(Vec::len).sum::<usize>(),
+            total_versions: state.entries.len()
+                + state.history_by_key.values().map(Vec::len).sum::<usize>(),
             tombstones,
             total_value_bytes,
         }
@@ -663,9 +827,19 @@ impl KvEngine {
     pub fn metrics(&self) -> Metrics {
         let mut metrics = *self.metrics.read().expect("lock");
         let now = now_unix_ms();
-        metrics.expired_keys = self.shards.iter().map(|shard| {
-            shard.read().expect("lock").entries.values().filter(|entry| !entry.tombstone && is_expired(entry, now)).count() as u64
-        }).sum();
+        metrics.expired_keys = self
+            .shards
+            .iter()
+            .map(|shard| {
+                shard
+                    .read()
+                    .expect("lock")
+                    .entries
+                    .values()
+                    .filter(|entry| !entry.tombstone && is_expired(entry, now))
+                    .count() as u64
+            })
+            .sum();
         metrics
     }
 
@@ -674,7 +848,10 @@ impl KvEngine {
         let lag = metrics.last_seq.saturating_sub(metrics.replica_applied_seq);
         let mut alerts = Vec::new();
         if lag > self.replication_max_lag {
-            alerts.push(format!("replication lag {} exceeds max {}", lag, self.replication_max_lag));
+            alerts.push(format!(
+                "replication lag {} exceeds max {}",
+                lag, self.replication_max_lag
+            ));
         }
         if metrics.replication_backpressure_events > self.replication_max_backpressure_events {
             alerts.push(format!(
@@ -709,12 +886,18 @@ impl KvEngine {
             let wal_dir = backup_dir.as_ref().join("wal");
             fs::create_dir_all(&wal_dir)?;
             let base = wal_path(&self.config);
-            let prefix = base.file_name().and_then(|n| n.to_str()).unwrap_or("kv.wal");
+            let prefix = base
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("kv.wal");
             let parent = base.parent().unwrap_or(self.config.dir.as_path());
             for entry in fs::read_dir(parent)? {
                 let entry = entry?;
                 let path = entry.path();
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
                 if name == prefix || name.starts_with(&format!("{prefix}.seg.")) {
                     fs::copy(&path, wal_dir.join(name))?;
                     archived_wal_files += 1;
@@ -753,19 +936,6 @@ impl KvEngine {
         Self::open(EngineConfig::new(dest_dir))
     }
 
-    fn commit_event(&self, event: Event) -> Result<u64, EngineError> {
-        commit_event_shared(
-            &self.wal,
-            &self.shards,
-            &self.next_seq,
-            &self.metrics,
-            &self.subscribers,
-            &self.commit_barrier,
-            &self.config,
-            event,
-        )
-    }
-
     fn ensure_read_mode(&self, mode: ReplicaReadMode, min_seq: u64) -> Result<(), EngineError> {
         if mode == ReplicaReadMode::Stale {
             return Ok(());
@@ -782,12 +952,27 @@ impl KvEngine {
     }
 
     fn get_at(&self, key: &KeyRef, now_ms: u64) -> Option<ValueEntry> {
+        if let Some(entry) = self.cached_entry(key, now_ms) {
+            return Some(entry);
+        }
         let entry = self.shards[shard_index(key, self.shards.len())]
-            .read().expect("lock")
+            .read()
+            .expect("lock")
             .entries
             .get(key)
             .cloned()?;
         if entry.tombstone || is_expired(&entry, now_ms) {
+            None
+        } else {
+            self.hot_cache.insert(key.clone(), entry.clone());
+            Some(entry)
+        }
+    }
+
+    fn cached_entry(&self, key: &KeyRef, now_ms: u64) -> Option<ValueEntry> {
+        let entry = self.hot_cache.get(key)?.clone();
+        if entry.tombstone || is_expired(&entry, now_ms) {
+            self.hot_cache.remove(key);
             None
         } else {
             Some(entry)
@@ -795,7 +980,7 @@ impl KvEngine {
     }
 
     fn maybe_checkpoint_after_commit(&self, seq: u64) -> Result<(), EngineError> {
-        if self.config.checkpoint_every == 0 || seq % self.config.checkpoint_every != 0 {
+        if self.config.checkpoint_every == 0 || !seq.is_multiple_of(self.config.checkpoint_every) {
             return Ok(());
         }
         let _barrier = self.commit_barrier.write().expect("lock");
@@ -814,7 +999,9 @@ impl KvEngine {
         }
         let mut metrics = self.metrics.write().expect("lock");
         metrics.checkpoints += 1;
-        if self.config.metadata_catalog_enabled && upsert_catalog(catalog_path(&self.config), current_seq)? {
+        if self.config.metadata_catalog_enabled
+            && upsert_catalog(catalog_path(&self.config), current_seq)?
+        {
             metrics.metadata_catalog_updates += 1;
             metrics.metadata_catalog_seq = current_seq;
         }
@@ -857,12 +1044,20 @@ fn shard_index(key: &KeyRef, total: usize) -> usize {
 
 fn shard_ids_for_event(event: &Event, total: usize) -> Vec<usize> {
     match event {
-        Event::PutValues(batch) => batch.iter().map(|put| shard_index(&put.key, total)).collect(),
-        Event::DeleteValues(batch) => batch.iter().map(|delete| shard_index(&delete.key, total)).collect(),
+        Event::PutValues(batch) => batch
+            .iter()
+            .map(|put| shard_index(&put.key, total))
+            .collect(),
+        Event::DeleteValues(batch) => batch
+            .iter()
+            .map(|delete| shard_index(&delete.key, total))
+            .collect(),
     }
 }
 
-fn lock_all_shards<'a>(shards: &'a [RwLock<ShardState>]) -> Vec<(usize, RwLockWriteGuard<'a, ShardState>)> {
+fn lock_all_shards<'a>(
+    shards: &'a [RwLock<ShardState>],
+) -> Vec<(usize, RwLockWriteGuard<'a, ShardState>)> {
     shards
         .iter()
         .enumerate()
@@ -892,11 +1087,15 @@ fn replace_shards_from_state(shards: &[RwLock<ShardState>], state: &State) {
         shard.history_by_key.clear();
     }
     for (key, entry) in &state.entries {
-        let mut shard = shards[shard_index(key, shards.len())].write().expect("lock");
+        let mut shard = shards[shard_index(key, shards.len())]
+            .write()
+            .expect("lock");
         shard.entries.insert(key.clone(), entry.clone());
     }
     for (key, versions) in &state.history_by_key {
-        let mut shard = shards[shard_index(key, shards.len())].write().expect("lock");
+        let mut shard = shards[shard_index(key, shards.len())]
+            .write()
+            .expect("lock");
         shard.history_by_key.insert(key.clone(), versions.clone());
     }
 }
@@ -918,7 +1117,10 @@ fn aggregate_state_from_shards(seq: u64, shards: &[RwLock<ShardState>]) -> State
     state
 }
 
-fn state_from_locked_shards(seq: u64, shards: &[(usize, RwLockWriteGuard<'_, ShardState>)]) -> State {
+fn state_from_locked_shards(
+    seq: u64,
+    shards: &[(usize, RwLockWriteGuard<'_, ShardState>)],
+) -> State {
     let mut state = State {
         seq,
         ..State::default()
@@ -1120,19 +1322,12 @@ fn prune_versions_in_shard(shard: &mut ShardState) {
             latest_seq != Some(version.version_seq) && (!version.tombstone && !expired)
         });
     }
-    shard.history_by_key.retain(|_, versions| !versions.is_empty());
+    shard
+        .history_by_key
+        .retain(|_, versions| !versions.is_empty());
 }
 
-fn writer_loop(
-    rx: Receiver<Command>,
-    wal: Arc<Mutex<Wal>>,
-    shards: Arc<Vec<RwLock<ShardState>>>,
-    next_seq: Arc<AtomicU64>,
-    metrics: Arc<RwLock<Metrics>>,
-    subscribers: Arc<RwLock<Vec<mpsc::SyncSender<ReplicationRecord>>>>,
-    commit_barrier: Arc<RwLock<()>>,
-    config: EngineConfig,
-) {
+fn writer_loop(rx: Receiver<Command>, runtime: WriterRuntime) {
     while let Ok(first) = rx.recv() {
         let mut batch = Vec::with_capacity(4096);
         batch.push(first);
@@ -1147,30 +1342,12 @@ fn writer_loop(
                 Err(TryRecvError::Disconnected) => break,
             }
         }
-        process_command_batch(
-            batch,
-            &wal,
-            &shards,
-            &next_seq,
-            &metrics,
-            &subscribers,
-            &commit_barrier,
-            &config,
-        );
+        process_command_batch(batch, &runtime);
     }
 }
 
-fn process_command_batch(
-    batch: Vec<Command>,
-    wal: &Arc<Mutex<Wal>>,
-    shards: &Arc<Vec<RwLock<ShardState>>>,
-    next_seq: &Arc<AtomicU64>,
-    metrics: &Arc<RwLock<Metrics>>,
-    subscribers: &Arc<RwLock<Vec<mpsc::SyncSender<ReplicationRecord>>>>,
-    commit_barrier: &Arc<RwLock<()>>,
-    config: &EngineConfig,
-) {
-    let mut groups: Vec<(Event, Vec<mpsc::Sender<Result<u64, EngineError>>>)> = Vec::new();
+fn process_command_batch(batch: Vec<Command>, runtime: &WriterRuntime) {
+    let mut groups: Vec<GroupedCommand> = Vec::new();
     for command in batch {
         match command {
             Command::Commit(Event::PutValues(puts), reply) if can_coalesce_put_batch(&puts) => {
@@ -1185,16 +1362,7 @@ fn process_command_batch(
         }
     }
 
-    let results = commit_grouped_events(
-        wal,
-        shards,
-        next_seq,
-        metrics,
-        subscribers,
-        commit_barrier,
-        config,
-        groups.iter().map(|(event, _)| event).collect(),
-    );
+    let results = commit_grouped_events(runtime, groups.iter().map(|(event, _)| event).collect());
 
     for ((_, replies), result) in groups.into_iter().zip(results.into_iter()) {
         for reply in replies {
@@ -1204,26 +1372,27 @@ fn process_command_batch(
 }
 
 fn commit_grouped_events(
-    wal: &Arc<Mutex<Wal>>,
-    shards: &Arc<Vec<RwLock<ShardState>>>,
-    next_seq: &Arc<AtomicU64>,
-    metrics: &Arc<RwLock<Metrics>>,
-    subscribers: &Arc<RwLock<Vec<mpsc::SyncSender<ReplicationRecord>>>>,
-    commit_barrier: &Arc<RwLock<()>>,
-    config: &EngineConfig,
+    runtime: &WriterRuntime,
     events: Vec<&Event>,
 ) -> Vec<Result<u64, EngineError>> {
     let started = Instant::now();
-    let seq_start = next_seq.fetch_add(events.len() as u64, Ordering::SeqCst) + 1;
-    let seqs: Vec<u64> = (0..events.len()).map(|idx| seq_start + idx as u64).collect();
+    let seq_start = runtime
+        .next_seq
+        .fetch_add(events.len() as u64, Ordering::SeqCst)
+        + 1;
+    let seqs: Vec<u64> = (0..events.len())
+        .map(|idx| seq_start + idx as u64)
+        .collect();
 
     for event in &events {
         if let Err(err) = validate_event_static(event) {
-            next_seq.fetch_sub(events.len() as u64, Ordering::SeqCst);
-            metrics.write().expect("lock").commit_failures += 1;
+            runtime
+                .next_seq
+                .fetch_sub(events.len() as u64, Ordering::SeqCst);
+            runtime.metrics.write().expect("lock").commit_failures += 1;
             return events
                 .iter()
-                .map(|_| Err(EngineError::Io(std::io::Error::new(std::io::ErrorKind::Other, err.to_string()))))
+                .map(|_| Err(EngineError::Io(std::io::Error::other(err.to_string()))))
                 .collect();
         }
     }
@@ -1239,73 +1408,95 @@ fn commit_grouped_events(
         .collect();
 
     let results = {
-        let _barrier = commit_barrier.read().expect("lock");
-        if let Err(err) = wal.lock().expect("wal").append_many(&wal_records) {
-            next_seq.fetch_sub(events.len() as u64, Ordering::SeqCst);
-            metrics.write().expect("lock").commit_failures += events.len() as u64;
+        let _barrier = runtime.commit_barrier.read().expect("lock");
+        if let Err(err) = runtime.wal.lock().expect("wal").append_many(&wal_records) {
+            runtime
+                .next_seq
+                .fetch_sub(events.len() as u64, Ordering::SeqCst);
+            runtime.metrics.write().expect("lock").commit_failures += events.len() as u64;
             let message = err.to_string();
             return events
                 .iter()
-                .map(|_| {
-                    Err(EngineError::Io(std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        message.clone(),
-                    )))
-                })
+                .map(|_| Err(EngineError::Io(std::io::Error::other(message.clone()))))
                 .collect();
         }
 
         let mut results = Vec::with_capacity(events.len());
-        for ((event, seq), payload) in events.into_iter().zip(seqs.iter()).zip(payloads.into_iter()) {
+        for ((event, seq), payload) in events
+            .into_iter()
+            .zip(seqs.iter())
+            .zip(payloads.into_iter())
+        {
             match event {
                 Event::PutValues(batch) if can_apply_put_batch_in_parallel(batch) => {
-                    match apply_put_values_parallel(*seq, batch.clone(), shards) {
+                    match apply_put_values_parallel(*seq, batch.clone(), &runtime.shards) {
                         Ok(delta) => {
-                            apply_metrics_delta(&mut metrics.write().expect("lock"), *seq, delta);
-                            broadcast_replication(subscribers, metrics, *seq, payload);
+                            invalidate_cache_for_event(&runtime.hot_cache, event);
+                            apply_metrics_delta(
+                                &mut runtime.metrics.write().expect("lock"),
+                                *seq,
+                                delta,
+                            );
+                            broadcast_replication(
+                                &runtime.subscribers,
+                                &runtime.metrics,
+                                *seq,
+                                payload,
+                            );
                             results.push(Ok(*seq));
                         }
                         Err(err) => {
-                            metrics.write().expect("lock").commit_failures += 1;
+                            runtime.metrics.write().expect("lock").commit_failures += 1;
                             results.push(Err(err));
                         }
                     }
                 }
                 _ => {
-                    let mut shard_guards = lock_event_shards_for(shards, event);
+                    let mut shard_guards = lock_event_shards_for(&runtime.shards, event);
                     if !can_append_before_lock(event) {
-                        if let Err(err) = validate_event_in_locked_shards(event, &mut shard_guards) {
-                            metrics.write().expect("lock").commit_failures += 1;
+                        if let Err(err) = validate_event_in_locked_shards(event, &mut shard_guards)
+                        {
+                            runtime.metrics.write().expect("lock").commit_failures += 1;
                             results.push(Err(err));
                             continue;
                         }
                     }
                     match apply_event_in_locked_shards(*seq, event.clone(), &mut shard_guards) {
                         Ok(delta) => {
-                            apply_metrics_delta(&mut metrics.write().expect("lock"), *seq, delta);
-                            broadcast_replication(subscribers, metrics, *seq, payload);
+                            invalidate_cache_for_event(&runtime.hot_cache, event);
+                            apply_metrics_delta(
+                                &mut runtime.metrics.write().expect("lock"),
+                                *seq,
+                                delta,
+                            );
+                            broadcast_replication(
+                                &runtime.subscribers,
+                                &runtime.metrics,
+                                *seq,
+                                payload,
+                            );
                             results.push(Ok(*seq));
                         }
                         Err(err) => {
-                            metrics.write().expect("lock").commit_failures += 1;
+                            runtime.metrics.write().expect("lock").commit_failures += 1;
                             results.push(Err(err));
                         }
                     }
                 }
             }
         }
-        update_latency(metrics, started.elapsed().as_micros() as u64);
+        update_latency(&runtime.metrics, started.elapsed().as_micros() as u64);
         results
     };
 
     if let Some(last_seq) = seqs.last().copied() {
         let _ = maybe_checkpoint_after_commit_shared(
-            wal,
-            shards,
-            next_seq,
-            metrics,
-            commit_barrier,
-            config,
+            &runtime.wal,
+            &runtime.shards,
+            &runtime.next_seq,
+            &runtime.metrics,
+            &runtime.commit_barrier,
+            &runtime.config,
             last_seq,
         );
     }
@@ -1315,73 +1506,8 @@ fn commit_grouped_events(
 fn clone_commit_result(result: &Result<u64, EngineError>) -> Result<u64, EngineError> {
     match result {
         Ok(seq) => Ok(*seq),
-        Err(err) => Err(EngineError::Io(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            err.to_string(),
-        ))),
+        Err(err) => Err(EngineError::Io(std::io::Error::other(err.to_string()))),
     }
-}
-
-fn commit_event_shared(
-    wal: &Arc<Mutex<Wal>>,
-    shards: &Arc<Vec<RwLock<ShardState>>>,
-    next_seq: &Arc<AtomicU64>,
-    metrics: &Arc<RwLock<Metrics>>,
-    subscribers: &Arc<RwLock<Vec<mpsc::SyncSender<ReplicationRecord>>>>,
-    commit_barrier: &Arc<RwLock<()>>,
-    config: &EngineConfig,
-    event: Event,
-) -> Result<u64, EngineError> {
-    let started = Instant::now();
-    let seq = next_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let payload = encode_event(&event);
-    if let Err(err) = validate_event_static(&event) {
-        next_seq.fetch_sub(1, Ordering::SeqCst);
-        metrics.write().expect("lock").commit_failures += 1;
-        return Err(err);
-    }
-    {
-        let _barrier = commit_barrier.read().expect("lock");
-        let append_before_lock = can_append_before_lock(&event);
-        if append_before_lock {
-            if let Err(err) = wal.lock().expect("wal").append(&WalRecord {
-                seq,
-                payload: payload.clone(),
-            }) {
-                next_seq.fetch_sub(1, Ordering::SeqCst);
-                metrics.write().expect("lock").commit_failures += 1;
-                return Err(err.into());
-            }
-        }
-        let mut shard_guards = lock_event_shards_for(shards, &event);
-        if !append_before_lock {
-            if let Err(err) = validate_event_in_locked_shards(&event, &mut shard_guards) {
-                next_seq.fetch_sub(1, Ordering::SeqCst);
-                metrics.write().expect("lock").commit_failures += 1;
-                return Err(err);
-            }
-            if let Err(err) = wal.lock().expect("wal").append(&WalRecord {
-                seq,
-                payload: payload.clone(),
-            }) {
-                next_seq.fetch_sub(1, Ordering::SeqCst);
-                metrics.write().expect("lock").commit_failures += 1;
-                return Err(err.into());
-            }
-        }
-        let delta = match apply_event_in_locked_shards(seq, event, &mut shard_guards) {
-            Ok(delta) => delta,
-            Err(err) => {
-                metrics.write().expect("lock").commit_failures += 1;
-                return Err(err);
-            }
-        };
-        apply_metrics_delta(&mut metrics.write().expect("lock"), seq, delta);
-    }
-    update_latency(metrics, started.elapsed().as_micros() as u64);
-    broadcast_replication(subscribers, metrics, seq, payload);
-    maybe_checkpoint_after_commit_shared(wal, shards, next_seq, metrics, commit_barrier, config, seq)?;
-    Ok(seq)
 }
 
 fn lock_event_shards_for<'a>(
@@ -1405,7 +1531,7 @@ fn maybe_checkpoint_after_commit_shared(
     config: &EngineConfig,
     seq: u64,
 ) -> Result<(), EngineError> {
-    if config.checkpoint_every == 0 || seq % config.checkpoint_every != 0 {
+    if config.checkpoint_every == 0 || !seq.is_multiple_of(config.checkpoint_every) {
         return Ok(());
     }
     let _barrier = commit_barrier.write().expect("lock");
@@ -1437,6 +1563,21 @@ fn can_coalesce_put_batch(batch: &[PutValue]) -> bool {
 
 fn can_apply_put_batch_in_parallel(batch: &[PutValue]) -> bool {
     batch.iter().all(|put| put.expected_seq.is_none())
+}
+
+fn invalidate_cache_for_event(hot_cache: &Arc<DashMap<KeyRef, ValueEntry>>, event: &Event) {
+    match event {
+        Event::PutValues(batch) => {
+            for put in batch {
+                hot_cache.remove(&put.key);
+            }
+        }
+        Event::DeleteValues(batch) => {
+            for delete in batch {
+                hot_cache.remove(&delete.key);
+            }
+        }
+    }
 }
 
 fn apply_put_values_parallel(
@@ -1505,7 +1646,9 @@ fn apply_put_values_parallel(
             }
             Ok(delta)
         })
-        .try_reduce(MetricsDelta::default, |left, right| Ok(merge_metrics_delta(left, right)))
+        .try_reduce(MetricsDelta::default, |left, right| {
+            Ok(merge_metrics_delta(left, right))
+        })
 }
 
 fn merge_metrics_delta(left: MetricsDelta, right: MetricsDelta) -> MetricsDelta {
@@ -1519,160 +1662,6 @@ fn merge_metrics_delta(left: MetricsDelta, right: MetricsDelta) -> MetricsDelta 
             .total_value_bytes_delta
             .saturating_add(right.total_value_bytes_delta),
     }
-}
-
-fn commit_event(
-    config: &EngineConfig,
-    wal: &mut Wal,
-    state: &Arc<RwLock<State>>,
-    metrics: &Arc<RwLock<Metrics>>,
-    subscribers: &Arc<RwLock<Vec<mpsc::SyncSender<ReplicationRecord>>>>,
-    event: Event,
-) -> Result<u64, EngineError> {
-    let mut state = state.write().expect("lock");
-    let seq = state.seq + 1;
-    let payload = encode_event(&event);
-    wal.append(&WalRecord {
-        seq,
-        payload: payload.clone(),
-    })?;
-    let delta = apply_event(&mut state, seq, event)?;
-    maybe_checkpoint(config, wal, &state, metrics, seq)?;
-    broadcast_replication(subscribers, metrics, seq, payload);
-    apply_metrics_delta(&mut metrics.write().expect("lock"), seq, delta);
-    Ok(seq)
-}
-
-fn apply_replication_record(
-    config: &EngineConfig,
-    wal: &mut Wal,
-    state: &Arc<RwLock<State>>,
-    metrics: &Arc<RwLock<Metrics>>,
-    subscribers: &Arc<RwLock<Vec<mpsc::SyncSender<ReplicationRecord>>>>,
-    record: ReplicationRecord,
-) -> Result<u64, EngineError> {
-    let mut state = state.write().expect("lock");
-    let expected = state.seq + 1;
-    if record.seq != expected {
-        return Err(EngineError::ReplicationSeqMismatch {
-            expected,
-            got: record.seq,
-        });
-    }
-    wal.append(&WalRecord {
-        seq: record.seq,
-        payload: record.payload.clone(),
-    })?;
-    let event = decode_event(&record.payload)?;
-    let delta = apply_event(&mut state, record.seq, event)?;
-    maybe_checkpoint(config, wal, &state, metrics, record.seq)?;
-    broadcast_replication(subscribers, metrics, record.seq, record.payload);
-    {
-        let mut metrics = metrics.write().expect("lock");
-        metrics.replicated_commits += 1;
-        metrics.replica_commit_index = record.seq;
-        metrics.replica_applied_seq = record.seq;
-        apply_metrics_delta(&mut metrics, record.seq, delta);
-    }
-    Ok(record.seq)
-}
-
-fn install_snapshot(
-    config: &EngineConfig,
-    wal: &mut Wal,
-    state: &Arc<RwLock<State>>,
-    metrics: &Arc<RwLock<Metrics>>,
-    snapshot: ReplicationSnapshot,
-) -> Result<u64, EngineError> {
-    let snapshot: Snapshot = serde_json::from_slice(&snapshot.payload)?;
-    let mut state = state.write().expect("lock");
-    state.seq = snapshot.seq;
-    state.entries = snapshot
-        .entries
-        .into_iter()
-        .map(|entry| (entry.key.clone(), entry))
-        .collect();
-    state.history_by_key.clear();
-    for version in snapshot.versions {
-        state
-            .history_by_key
-            .entry(version.key.clone())
-            .or_default()
-            .push(version);
-    }
-    write_checkpoint_for_config(
-        config,
-        checkpoint_path(config),
-        Checkpoint {
-            seq: state.seq,
-            payload: encode_checkpoint_state(&state)?,
-        },
-    )?;
-    wal.reset()?;
-    refresh_metrics(&mut metrics.write().expect("lock"), &state, state.seq);
-    Ok(state.seq)
-}
-
-fn compact_state(
-    config: &EngineConfig,
-    wal: &mut Wal,
-    state: &Arc<RwLock<State>>,
-    metrics: &Arc<RwLock<Metrics>>,
-) -> Result<u64, EngineError> {
-    let mut state = state.write().expect("lock");
-    prune_versions(&mut state);
-    write_checkpoint_for_config(
-        config,
-        checkpoint_path(config),
-        Checkpoint {
-            seq: state.seq,
-            payload: encode_checkpoint_state(&state)?,
-        },
-    )?;
-    if config.truncate_wal_on_checkpoint {
-        wal.reset()?;
-    }
-    if config.metadata_catalog_enabled && upsert_catalog(catalog_path(config), state.seq)? {
-        let mut metrics = metrics.write().expect("lock");
-        metrics.metadata_catalog_updates += 1;
-        metrics.metadata_catalog_seq = state.seq;
-    }
-    {
-        let mut metrics = metrics.write().expect("lock");
-        metrics.checkpoints += 1;
-        refresh_metrics(&mut metrics, &state, state.seq);
-    }
-    Ok(state.seq)
-}
-
-fn maybe_checkpoint(
-    config: &EngineConfig,
-    wal: &mut Wal,
-    state: &State,
-    metrics: &Arc<RwLock<Metrics>>,
-    seq: u64,
-) -> Result<(), EngineError> {
-    if config.checkpoint_every == 0 || seq % config.checkpoint_every != 0 {
-        return Ok(());
-    }
-    write_checkpoint_for_config(
-        config,
-        checkpoint_path(config),
-        Checkpoint {
-            seq,
-            payload: encode_checkpoint_state(state)?,
-        },
-    )?;
-    if config.truncate_wal_on_checkpoint {
-        wal.reset()?;
-    }
-    let mut metrics = metrics.write().expect("lock");
-    metrics.checkpoints += 1;
-    if config.metadata_catalog_enabled && upsert_catalog(catalog_path(config), seq)? {
-        metrics.metadata_catalog_updates += 1;
-        metrics.metadata_catalog_seq = seq;
-    }
-    Ok(())
 }
 
 fn recover_from_wal(state: &mut State, records: Vec<WalRecord>) -> Result<u64, EngineError> {
@@ -1814,7 +1803,11 @@ fn refresh_metrics(metrics: &mut Metrics, state: &State, seq: u64) {
         .values()
         .filter(|entry| !entry.tombstone && is_expired(entry, now))
         .count() as u64;
-    metrics.tombstones = state.entries.values().filter(|entry| entry.tombstone).count() as u64;
+    metrics.tombstones = state
+        .entries
+        .values()
+        .filter(|entry| entry.tombstone)
+        .count() as u64;
     metrics.total_versions =
         (state.entries.len() + state.history_by_key.values().map(Vec::len).sum::<usize>()) as u64;
     metrics.total_value_bytes = state
@@ -1854,7 +1847,8 @@ fn apply_metrics_delta(metrics: &mut Metrics, seq: u64, delta: MetricsDelta) {
     metrics.total_versions = metrics.total_versions.saturating_add(delta.total_versions);
     metrics.live_keys = apply_signed_delta(metrics.live_keys, delta.live_key_delta);
     metrics.tombstones = apply_signed_delta(metrics.tombstones, delta.tombstone_delta);
-    metrics.total_value_bytes = apply_signed_delta(metrics.total_value_bytes, delta.total_value_bytes_delta);
+    metrics.total_value_bytes =
+        apply_signed_delta(metrics.total_value_bytes, delta.total_value_bytes_delta);
 }
 
 fn adjust_delta_for_replaced_entry(delta: &mut MetricsDelta, previous: Option<&ValueEntry>) {
@@ -1913,18 +1907,20 @@ fn broadcast_replication(
     let mut dropped = 0u64;
     let mut backpressure = 0u64;
     let mut subscribers = subscribers.write().expect("lock");
-    subscribers.retain(|subscriber| match subscriber.try_send(ReplicationRecord {
-        seq,
-        payload: payload.clone(),
-    }) {
-        Ok(()) => true,
-        Err(TrySendError::Full(_)) => {
-            backpressure += 1;
-            true
-        }
-        Err(TrySendError::Disconnected(_)) => {
-            dropped += 1;
-            false
+    subscribers.retain(|subscriber| {
+        match subscriber.try_send(ReplicationRecord {
+            seq,
+            payload: payload.clone(),
+        }) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => {
+                backpressure += 1;
+                true
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                dropped += 1;
+                false
+            }
         }
     });
     let mut metrics = metrics.write().expect("lock");
@@ -1932,21 +1928,11 @@ fn broadcast_replication(
     metrics.replication_dropped_subscribers += dropped;
 }
 
-fn prune_versions(state: &mut State) {
-    let now = now_unix_ms();
-    for (key, versions) in &mut state.history_by_key {
-        versions.sort_by_key(|version| version.version_seq);
-        let latest_seq = state.entries.get(key).map(|entry| entry.version_seq);
-        versions.retain(|version| {
-            let expired = version.expires_at_ms.map(|ts| ts <= now).unwrap_or(false);
-            latest_seq != Some(version.version_seq) && (!version.tombstone && !expired)
-        });
-    }
-    state.history_by_key.retain(|_, versions| !versions.is_empty());
-}
-
 fn is_expired(entry: &ValueEntry, now_ms: u64) -> bool {
-    entry.expires_at_ms.map(|expires_at| expires_at <= now_ms).unwrap_or(false)
+    entry
+        .expires_at_ms
+        .map(|expires_at| expires_at <= now_ms)
+        .unwrap_or(false)
 }
 
 fn wal_options(config: &EngineConfig) -> WalOptions {
@@ -2123,7 +2109,10 @@ fn checkpoint_state_from_state(state: &State) -> PersistedCheckpointState {
         shard.entries.sort_by(|a, b| a.key.cmp(&b.key));
         shard.history_by_key.sort_by(|a, b| a.0.cmp(&b.0));
     }
-    PersistedCheckpointState { seq: state.seq, shards }
+    PersistedCheckpointState {
+        seq: state.seq,
+        shards,
+    }
 }
 
 fn state_from_persisted(persisted: PersistedState) -> State {
@@ -2136,7 +2125,10 @@ fn state_from_persisted(persisted: PersistedState) -> State {
     for version in persisted.versions {
         match entries.get(&version.key) {
             Some(entry) if entry.version_seq == version.version_seq => {}
-            _ => history_by_key.entry(version.key.clone()).or_default().push(version),
+            _ => history_by_key
+                .entry(version.key.clone())
+                .or_default()
+                .push(version),
         }
     }
     State {
@@ -2167,7 +2159,8 @@ fn encode_event(event: &Event) -> Vec<u8> {
             out.push(EVENT_PUT_VALUES);
             push_u32(&mut out, batch.len() as u32);
             let shared_namespace = shared_namespace_for_put_batch(batch);
-            let shared_content_type = shared_opt_string_for_put_batch(batch, |put| put.content_type.as_deref());
+            let shared_content_type =
+                shared_opt_string_for_put_batch(batch, |put| put.content_type.as_deref());
             let shared_cache_control =
                 shared_opt_string_for_put_batch(batch, |put| put.cache_control.as_deref());
             let mut batch_flags = 0u8;
@@ -2419,19 +2412,24 @@ fn decode_event(bytes: &[u8]) -> Result<Event, EngineError> {
 
 fn shared_namespace_for_put_batch(batch: &[PutValue]) -> Option<String> {
     let namespace = batch.first()?.key.namespace.as_str();
-    batch.iter()
+    batch
+        .iter()
         .all(|put| put.key.namespace == namespace)
         .then(|| namespace.to_string())
 }
 
 fn shared_namespace_for_delete_batch(batch: &[DeleteValue]) -> Option<String> {
     let namespace = batch.first()?.key.namespace.as_str();
-    batch.iter()
+    batch
+        .iter()
         .all(|delete| delete.key.namespace == namespace)
         .then(|| namespace.to_string())
 }
 
-fn shared_opt_string_for_put_batch<'a, F>(batch: &'a [PutValue], mut f: F) -> Option<Option<&'a str>>
+fn shared_opt_string_for_put_batch<'a, F>(
+    batch: &'a [PutValue],
+    mut f: F,
+) -> Option<Option<&'a str>>
 where
     F: FnMut(&'a PutValue) -> Option<&'a str>,
 {
@@ -2473,29 +2471,6 @@ fn decode_opt_string(input: &mut &[u8]) -> Result<Option<String>, EngineError> {
             return Err(EngineError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("invalid optional string tag {other}"),
-            )))
-        }
-    })
-}
-
-fn encode_opt_u64(out: &mut Vec<u8>, value: Option<u64>) {
-    match value {
-        Some(value) => {
-            out.push(1);
-            push_u64(out, value);
-        }
-        None => out.push(0),
-    }
-}
-
-fn take_opt_u64(input: &mut &[u8]) -> Result<Option<u64>, EngineError> {
-    Ok(match take_byte(input)? {
-        0 => None,
-        1 => Some(take_u64(input)?),
-        other => {
-            return Err(EngineError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("invalid optional u64 tag {other}"),
             )))
         }
     })
@@ -2626,8 +2601,12 @@ mod tests {
         config.checkpoint_every = 1;
 
         let engine = KvEngine::open(config.clone()).expect("engine open");
-        engine.put_values(&[put("tenant-a", "k1", b"v1", 1)]).expect("put");
-        engine.put_values(&[put("tenant-a", "k2", b"v2", 2)]).expect("put");
+        engine
+            .put_values(&[put("tenant-a", "k1", b"v1", 1)])
+            .expect("put");
+        engine
+            .put_values(&[put("tenant-a", "k2", b"v2", 2)])
+            .expect("put");
         engine
             .delete_values(&[DeleteValue {
                 key: KeyRef::new("tenant-a", "k1"),
@@ -2650,7 +2629,9 @@ mod tests {
     fn cas_mismatch_is_rejected() {
         let dir = temp_dir();
         let engine = KvEngine::open(EngineConfig::new(&dir)).expect("engine open");
-        engine.put_values(&[put("tenant-a", "k1", b"v1", 1)]).expect("put");
+        engine
+            .put_values(&[put("tenant-a", "k1", b"v1", 1)])
+            .expect("put");
         let err = engine
             .put_values(&[PutValue {
                 expected_seq: Some(999),

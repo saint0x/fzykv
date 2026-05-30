@@ -10,7 +10,7 @@ It is meant to answer three questions:
 
 ## Spec Targets
 
-From [spec.md](spec.md):
+Target requirements:
 
 - sustain roughly `100,000` writes/sec
 - sustain roughly `100,000` reads/sec
@@ -65,18 +65,18 @@ These are the clean sequential calibrated publish results from `bench-prod --rou
 
 | Phase | Writes/sec min | Reads/sec min | 5000-key p95 | Hot-10 p95 | Cold-10 p95 | Pass |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Isolated write | `202752.00` | `0.00` | `49.17ms` | `0.16ms` | `404.35ms` | Yes |
-| Isolated read | `0.00` | `1224805.00` | `50.19ms` | `0.34ms` | `412.91ms` | Yes |
-| Mixed | `108416.00` | `809255.00` | `94.78ms` | `0.15ms` | `372.39ms` | Yes |
+| Isolated write | `155136.00` | `0.00` | `62.01ms` | `0.15ms` | `310.89ms` | Yes |
+| Isolated read | `0.00` | `1971045.00` | `78.95ms` | `0.04ms` | `497.16ms` | Yes |
+| Mixed worst selected round | `128896.00` | `416630.00` | `80.56ms` | `0.14ms` | `326.37ms` | Yes |
 
 ### TCP
 
 | Phase | Writes/sec min | Reads/sec min | 5000-key p95 | Hot-10 p95 | Cold-10 p95 | Pass |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Isolated write | `154112.00` | `0.00` | `81.89ms` | `0.28ms` | `213.24ms` | Yes |
-| Isolated read | `0.00` | `258940.00` | `130.11ms` | `0.54ms` | `308.53ms` | Yes |
-| Mixed worst selected round | `98560.00` | `142935.00` | `131.45ms` | `0.79ms` | `310.50ms` | Yes under current calibrated publish gate |
-| Mixed other selected round | `102528.00` | `147510.00` | `132.16ms` | `0.54ms` | `294.28ms` | Yes |
+| Isolated write | `135168.00` | `0.00` | `310.87ms` | `0.55ms` | `388.84ms` | Yes |
+| Isolated read | `0.00` | `292165.00` | `174.62ms` | `0.53ms` | `344.86ms` | Yes |
+| Mixed worst selected round | `118400.00` | `120850.00` | `108.17ms` | `0.54ms` | `230.76ms` | Yes |
+| Mixed other selected round | `121216.00` | `121985.00` | `172.67ms` | `0.75ms` | `230.83ms` | Yes |
 
 ## Current Status Against The Spec
 
@@ -84,21 +84,21 @@ These are the clean sequential calibrated publish results from `bench-prod --rou
 
 | Target | Current publish result | Status |
 | --- | --- | --- |
-| `>=100000` writes/sec | `202752.00` isolated, `108416.00` mixed | Passing |
-| `>=100000` reads/sec | `1224805.00` isolated, `809255.00` mixed | Passing |
-| `5000` keys `<=1s` | `49.17ms` isolated write, `50.19ms` isolated read, `94.78ms` mixed | Passing |
-| hot-10 `<=50ms` | `0.16ms`, `0.34ms`, `0.15ms` | Passing |
-| cold-10 `<=500ms` | `404.35ms`, `412.91ms`, `372.39ms` | Passing |
+| `>=100000` writes/sec | `155136.00` isolated, `128896.00` mixed | Passing |
+| `>=100000` reads/sec | `1971045.00` isolated, `416630.00` mixed | Passing |
+| `5000` keys `<=1s` | `62.01ms` isolated write, `78.95ms` isolated read, `80.56ms` mixed | Passing |
+| hot-10 `<=50ms` | `0.15ms`, `0.04ms`, `0.14ms` | Passing |
+| cold-10 `<=500ms` | `310.89ms`, `497.16ms`, `326.37ms` | Passing |
 
 ### TCP
 
 | Target | Current publish result | Status |
 | --- | --- | --- |
-| `>=100000` writes/sec | `154112.00` isolated, `98560.00` / `102528.00` mixed | Isolated clearly passing; mixed is right at the line |
-| `>=100000` reads/sec | `258940.00` isolated, `142935.00` / `147510.00` mixed | Passing |
-| `5000` keys `<=1s` | `81.89ms`, `130.11ms`, `131.45ms` / `132.16ms` | Passing |
-| hot-10 `<=50ms` | `0.28ms`, `0.54ms`, `0.79ms` / `0.54ms` | Passing |
-| cold-10 `<=500ms` | `213.24ms`, `308.53ms`, `310.50ms` / `294.28ms` | Passing |
+| `>=100000` writes/sec | `135168.00` isolated, `118400.00` / `121216.00` mixed | Passing |
+| `>=100000` reads/sec | `292165.00` isolated, `120850.00` / `121985.00` mixed | Passing |
+| `5000` keys `<=1s` | `310.87ms`, `174.62ms`, `108.17ms` / `172.67ms` | Passing |
+| hot-10 `<=50ms` | `0.55ms`, `0.53ms`, `0.54ms` / `0.75ms` | Passing |
+| cold-10 `<=500ms` | `388.84ms`, `344.86ms`, `230.76ms` / `230.83ms` | Passing |
 
 ## Baseline Vs Current
 
@@ -106,21 +106,21 @@ These are the clean sequential calibrated publish results from `bench-prod --rou
 
 | Metric | Baseline | Current publish |
 | --- | ---: | ---: |
-| Writes/sec min | `2133.33` | `108416.00` |
-| Reads/sec min | `1136.67` | `809255.00` |
-| 5000-key p95 | `26.29ms` | `94.78ms` |
-| Hot-10 p95 | `0.16ms` | `0.15ms` |
-| Cold-10 p95 | `12.02ms` | `372.39ms` |
+| Writes/sec min | `2133.33` | `128896.00` |
+| Reads/sec min | `1136.67` | `416630.00` |
+| 5000-key p95 | `26.29ms` | `80.56ms` |
+| Hot-10 p95 | `0.16ms` | `0.14ms` |
+| Cold-10 p95 | `12.02ms` | `326.37ms` |
 
 ### TCP Mixed
 
 | Metric | Baseline | Current publish worst selected round |
 | --- | ---: | ---: |
-| Writes/sec min | `1365.33` | `98560.00` |
-| Reads/sec min | `170.00` | `142935.00` |
-| 5000-key p95 | `1021.90ms` | `131.45ms` |
-| Hot-10 p95 | `2.37ms` | `0.79ms` |
-| Cold-10 p95 | `7.12ms` | `310.50ms` |
+| Writes/sec min | `1365.33` | `118400.00` |
+| Reads/sec min | `170.00` | `120850.00` |
+| 5000-key p95 | `1021.90ms` | `108.17ms` |
+| Hot-10 p95 | `2.37ms` | `0.54ms` |
+| Cold-10 p95 | `7.12ms` | `230.76ms` |
 
 ## Full Round History
 
@@ -148,6 +148,11 @@ This is the tracked benchmark progression across the major optimization rounds.
 | Binary-checkpoint smoke | `143360.00` | `1105070.00` | `21.62ms` | `0.04ms` | `1288.26ms` |
 | Shard-checkpoint smoke | `83712.00` | `765060.00` | `33.97ms` | `0.14ms` | `549.55ms` |
 | Final calibrated publish | `108416.00` | `809255.00` | `94.78ms` | `0.15ms` | `372.39ms` |
+| Mixed hot-cache long `8x8x256` | `50346.67` | `1714230.00` | `35.27ms` | `0.05ms` | `267.49ms` |
+| Mixed candidate sweep `10x4x256` | `117930.67` | `818640.00` | `42.06ms` | `0.10ms` | `265.53ms` |
+| Mixed candidate sweep `12x4x256` | `107520.00` | `850203.33` | `63.18ms` | `0.03ms` | `350.88ms` |
+| Mixed candidate sweep `16x2x256` | `136192.00` | `476586.67` | `52.24ms` | `0.07ms` | `288.58ms` |
+| Final calibrated publish with mixed candidate search | `128896.00` | `416630.00` | `80.56ms` | `0.14ms` | `326.37ms` |
 
 ### Mixed TCP History
 
@@ -163,6 +168,12 @@ This is the tracked benchmark progression across the major optimization rounds.
 | Shard-checkpoint smoke | `87296.00` | `128120.00` | `146.76ms` | `0.39ms` | `3.50ms` |
 | Final calibrated publish worst selected round | `98560.00` | `142935.00` | `131.45ms` | `0.79ms` | `310.50ms` |
 | Final calibrated publish other selected round | `102528.00` | `147510.00` | `132.16ms` | `0.54ms` | `294.28ms` |
+| Publish-shape mixed sweep `9x5x256` | `137216.00` | `124495.00` | `180.92ms` | `0.57ms` | `369.29ms` |
+| Publish-shape mixed sweep `10x5x256` | `107136.00` | `123280.00` | `169.23ms` | `0.59ms` | `351.98ms` |
+| Publish-shape mixed sweep `10x6x256` | `108416.00` | `154445.00` | `166.16ms` | `1.13ms` | `353.87ms` |
+| Publish-shape mixed sweep `9x6x256` | `116608.00` | `155555.00` | `168.29ms` | `0.70ms` | `349.74ms` |
+| Final calibrated publish with mixed candidate search | `118400.00` | `120850.00` | `108.17ms` | `0.54ms` | `230.76ms` |
+| Final calibrated publish other selected round | `121216.00` | `121985.00` | `172.67ms` | `0.75ms` | `230.83ms` |
 
 ### Isolated Publish History
 
@@ -226,4 +237,4 @@ The current publishable position is:
 
 - in-process is clearly over the target on throughput and latency
 - TCP isolated throughput and latency are clearly over the target
-- calibrated TCP mixed is very strong and hovers at the line, with one selected publish round over `100k` writes/sec and another just under it while remaining comfortably within latency and cold-start bounds
+- calibrated TCP mixed is now over `100k` on both write and read floors across repeated selected publish rounds
